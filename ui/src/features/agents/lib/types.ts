@@ -330,6 +330,7 @@ export interface AgentThread {
   automationName?: string | null
   automationActionPosted?: boolean
   status: AgentStatus
+  failureText?: string | null
   viewed: boolean
   viewedAt?: number | null
   resolved?: boolean

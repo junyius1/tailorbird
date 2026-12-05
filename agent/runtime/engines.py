@@ -86,6 +86,7 @@ class RunRecord:
     updated_at: str
     metadata: dict[str, Any] = field(default_factory=dict)
     multitask_strategy: str = "interrupt"
+    error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -97,6 +98,7 @@ class RunRecord:
             "updated_at": self.updated_at,
             "metadata": self.metadata,
             "multitask_strategy": self.multitask_strategy,
+            "error": self.error,
         }
 
 
@@ -392,6 +394,7 @@ class ThreadRunEngine:
             else:
                 status = RUN_ERROR
                 error_msg = f"{type(exc).__name__}: {exc}"
+                record.error = error_msg
                 logger.exception("run 失败 thread=%s run=%s", self.thread_id, record.run_id)
         finally:
             await self._finish(record, status, error_msg, run_control)
@@ -469,6 +472,7 @@ class ThreadRunEngine:
             return
         record.status = status
         record.updated_at = _utcnow()
+        record.error = error_msg if status in (RUN_ERROR, RUN_TIMEOUT) else None
         self._active = None if self._active == record.run_id else self._active
         self._run_task = None
         self._run_control = None
@@ -554,6 +558,7 @@ async def _dispatch_webhook(thread_id: str, record: RunRecord) -> None:
         "thread_id": thread_id,
         "run_id": record.run_id,
         "metadata": record.metadata,
+        "error": record.error,
     }
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
