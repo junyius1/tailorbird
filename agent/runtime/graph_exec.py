@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -65,7 +66,7 @@ def build_run_config(
     config: dict[str, Any] = {
         "configurable": configurable,
         "run_id": run_id,
-        "recursion_limit": int(configurable.pop("recursion_limit", 200)),
+        "recursion_limit": int(configurable.pop("recursion_limit", os.environ.get("OPEN_SWE_RECURSION_LIMIT", "2000"))),
     }
     metadata = dict(metadata or {})
     metadata.setdefault("source", source)
