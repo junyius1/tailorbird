@@ -108,11 +108,13 @@ async def handle_run_completion(payload: dict[str, Any]) -> dict[str, str]:
     # 幂等:同一 run 的失败回执只处理一次
     if run_id and run_id in _posted_failure_run_ids(metadata):
         return {"status": "ignored", "reason": "failure already handled for run"}
+    raw_error = payload.get("error")
+    detail = raw_error.strip() if isinstance(raw_error, str) else ""
     try:
         update: dict[str, Any] = {
             "latest_run_status": status,
             "status": "error",
-            "failure_text": f"run {status or 'failed'}",
+            "failure_text": detail or f"run {status or 'failed'}",
         }
         if run_id:
             update.update(_add_failure_run_id(metadata, run_id))

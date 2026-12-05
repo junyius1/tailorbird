@@ -265,6 +265,11 @@ export function AgentThreadView({
                 <span>
                   The last run hit an error before it could finish. Send another
                   message to retry.
+                  {thread.failureText ? (
+                    <span className="mt-1 block break-words font-mono text-xs text-destructive">
+                      {thread.failureText}
+                    </span>
+                  ) : null}
                 </span>
               </AlertDescription>
               {thread.traceUrl && (
