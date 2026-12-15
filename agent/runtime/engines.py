@@ -275,6 +275,10 @@ class ThreadRunEngine:
         self._active = run_id
         self._terminal_emitted = False
         self._pending_interrupts.clear()
+        # 新 run 起步清空事件缓冲(seq 保持单调):晚连接者的 since 重放只覆盖
+        # 当前 run,不会把上一轮已结束的超大 values 帧(单帧可达数十 MB)重放
+        # 给浏览器。配合 normalize 的展示侧截断,杜绝 run 进行中打开页面 OOM。
+        self._buffer.clear()
         # 线程 status(inmem 词汇 busy)
         self._threads.set_status(self.thread_id, "busy")
         self._threads.patch_metadata(
