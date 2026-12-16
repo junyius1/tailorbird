@@ -616,3 +616,44 @@ class RunRegistry:
 
     def get_engine(self, thread_id: str) -> ThreadRunEngine | None:
         return self._engines.get(thread_id)
+
+    def has_live_run(self, thread_id: str) -> bool:
+        """线程是否有活跃 run(pending/running)。
+
+        崩溃/重启后 run 记录随进程消失 → 返回 False,线程即"僵死"
+        (status=busy 但无 live run),交 reconcile 清理。
+        """
+        eng = self._engines.get(thread_id)
+        if eng is None:
+            return False
+        rec = eng.active_run()
+        return rec is not None and rec.status in (RUN_PENDING, RUN_RUNNING)
+
+    async def reconcile_zombie_threads(self) -> int:
+        """清理僵死线程:status=busy 但无 live run(崩溃/重启残留)→ interrupted。
+
+        run 只活在进程内存(无 runs 表);机器重启后 busy 线程的 run 已消失,
+        线程若不清理将永久卡"运行中"(UI 显示 Explored 卡死、输入框被占用)。
+        返回被清理的线程数。
+        """
+        n = 0
+        for record in list(self._threads.list_all()):
+            if record.status != "busy":
+                continue
+            if self.has_live_run(record.thread_id):
+                continue
+            self._threads.set_status(record.thread_id, "interrupted")
+            self._threads.touch_state(record.thread_id)
+            self._threads.patch_metadata(
+                record.thread_id,
+                {"status": "interrupted", "latest_run_status": "interrupted"},
+            )
+            state_cache().invalidate(record.thread_id)
+            n += 1
+            logger.warning(
+                "reconcile: 僵死线程清理 thread=%s(busy 但无 live run)",
+                record.thread_id,
+            )
+        if n:
+            logger.info("reconcile: 清理僵死线程 %d 条", n)
+        return n
