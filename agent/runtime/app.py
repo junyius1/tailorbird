@@ -11,10 +11,11 @@ lifespan 启动顺序(全部 fail-closed,与 agent.api.app 同纪律):
 端口:``RUNTIME_PORT``(缺省 2026,即顶替 ``langgraph dev``)。
 """
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import Any, AsyncIterator
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,6 +27,23 @@ from .state import StateReader, set_reader, state_cache
 from .threads import ThreadRegistry
 
 logger = logging.getLogger(__name__)
+
+
+async def _reconcile_loop(run_registry: Any) -> None:
+    """周期清理僵死线程(busy 但无 live run;崩溃/重启残留)。
+
+    启动先等一拍再首次清扫,避免与懒加载竞态;每 60s 一轮,
+    单轮异常仅告警不退出。
+    """
+    await asyncio.sleep(5.0)
+    while True:
+        try:
+            await run_registry.reconcile_zombie_threads()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.warning("reconcile 轮询异常", exc_info=True)
+        await asyncio.sleep(60.0)
 
 
 @asynccontextmanager
@@ -74,6 +92,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         cron_registry = CronRegistry(run_registry=run_registry, threads=threads)
 
+        reconcile_task = asyncio.create_task(
+            _reconcile_loop(run_registry), name="reconcile-zombie-threads"
+        )
+
         app.state.checkpointer = checkpointer
         app.state.store = store
         app.state.threads = threads
@@ -97,6 +119,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         yield
     finally:
+        reconcile_task = locals().get("reconcile_task")
+        if reconcile_task is not None:
+            reconcile_task.cancel()
+            try:
+                await reconcile_task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
         cron_obj = getattr(app.state, "cron_registry", None)
         if cron_obj is not None:
             cron_obj.close()
