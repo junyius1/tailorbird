@@ -110,7 +110,7 @@ describe("useSubmitAgentMessage", () => {
     expect(stream.submit).not.toHaveBeenCalled()
   })
 
-  it("shows the queued bubble immediately while this client streams", async () => {
+  it("shows the queued bubble after the live run accepts it while this client streams", async () => {
     stream.isLoading = true
     let acceptQueue: () => void = () => {}
     queueMessage.mockImplementationOnce(
@@ -121,9 +121,38 @@ describe("useSubmitAgentMessage", () => {
     )
     const { client, result } = setup()
 
-    const pending = result.current.mutateAsync({ content: "hi", images: [] })
-    await waitFor(() => expect(queuedMessages(client)).toHaveLength(1))
+    result.current.mutate({ content: "hi", images: [] })
+    // Wait until the probe is in flight, then let it resolve with an accept.
+    await waitFor(() => expect(queueMessage).toHaveBeenCalledTimes(1))
     acceptQueue()
-    await pending
+    // The bubble is revealed once the probe confirms the accept.
+    await waitFor(() => expect(queuedMessages(client)).toHaveLength(1), {
+      timeout: 2000,
+    })
+  })
+
+  it("starts a fresh task when the client flag is stale and the server has no live run", async () => {
+    stream.isLoading = true
+    queueMessage.mockRejectedValueOnce(new AgentsApiError(409, "no active run"))
+    const { client, queuedCounts, result } = setup()
+
+    await result.current.mutateAsync({ content: "new task", images: [] })
+
+    await waitFor(() => expect(stream.submit).toHaveBeenCalled())
+    expect(stream.submit).toHaveBeenCalledTimes(1)
+    // The message is dispatched as the input of a fresh run (a new task),
+    // with an empty configurable override (no model/effort/plan/sandbox set).
+    expect(stream.submit).toHaveBeenCalledWith(
+      {
+        messages: [
+          { type: "human", content: [{ type: "text", text: "new task" }] },
+        ],
+      },
+      { config: undefined }
+    )
+    // No "Queued next" bubble ever appears: the message became a new task,
+    // not a subtask of the (nonexistent) live run.
+    expect(queuedMessages(client)).toBeUndefined()
+    expect(queuedCounts.every((count) => count === 0)).toBe(true)
   })
 })
