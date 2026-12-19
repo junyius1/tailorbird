@@ -34,6 +34,7 @@ from langgraph.runtime import Runtime
 from deepagents import create_deep_agent
 from deepagents.backends.protocol import SandboxBackendProtocol
 
+from ..middleware.context_overflow_rewrite import ContextOverflowRewriteMiddleware
 from ..middleware.model_call_limit import ModelCallLimitMiddleware
 from ..middleware.model_call_timeout import ModelCallTimeoutMiddleware
 from ..middleware.plan_mode import PlanModeMiddleware
@@ -206,6 +207,10 @@ async def _build_threaded_agent(config: RunnableConfig, sandbox: SandboxBackendP
             # 路径仓库(local_path)= 宿主原路径同路径挂载,提示词需带说明
             same_path_mount=_is_same_path_mount(configurable.get("repo")),
         ),
+        # 最内层:OpenAI 兼容端点上下文超限 400 重分类为 ContextOverflowError,
+        # 让外层摘要中间件的溢出兜底(自动摘要+重试)生效,run 不再因
+        # "Input length exceeds maximum context length" 直接 400 终止。
+        ContextOverflowRewriteMiddleware(),
     ]
 
     return create_deep_agent(

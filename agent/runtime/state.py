@@ -21,6 +21,7 @@
 import asyncio
 import contextlib
 import logging
+import os
 import threading
 import time
 from collections import OrderedDict
@@ -158,7 +159,21 @@ async def _read_state(
         await ctx.__aexit__(None, None, None)
     if snapshot is None:
         raise KeyError(thread_id)
-    return state_snapshot_to_thread_state(snapshot)
+    state = state_snapshot_to_thread_state(snapshot)
+    max_messages, max_chars = _display_limits()
+    bounded, dropped_info = _bound_values_for_display(
+        state.get("values") or {}, max_messages, max_chars
+    )
+    if dropped_info is not None:
+        state["values"] = bounded
+        state["display_truncated"] = dropped_info
+        logger.info(
+            "state 读展示侧截断 thread=%s 消息 %d→%d",
+            thread_id,
+            dropped_info["messages_total"],
+            dropped_info["messages_returned"],
+        )
+    return state
 
 
 async def _read_history(
@@ -172,7 +187,14 @@ async def _read_history(
         config = {"configurable": configurable}
         items: list[dict[str, Any]] = []
         async for snapshot in graph.aget_state_history(config):
-            items.append(state_snapshot_to_thread_state(snapshot))
+            item = state_snapshot_to_thread_state(snapshot)
+            _v, _info = _bound_values_for_display(
+                item.get("values") or {}, *(_display_limits())
+            )
+            if _info is not None:
+                item["values"] = _v
+                item["display_truncated"] = _info
+            items.append(item)
             if len(items) >= limit:
                 break
     finally:
@@ -266,6 +288,114 @@ def _jsonable(value: Any) -> Any:
         return str(value)
     except Exception:  # noqa: BLE001
         return None
+
+
+# ---------------------------------------------------------------------------
+# 展示侧限制(仅影响 HTTP 读路径的载荷,不影响 run 的 in-process 上下文)
+# ---------------------------------------------------------------------------
+# 长线程(如 11k+ 条消息 / 40MB)全量返回会让浏览器解析/渲染崩溃。
+# 这里对 ``values.messages`` 做:① 只保留最近 N 条(尾部,当前会话不丢);
+# ② 超长正文截断到上限(带标记)。agent 下一轮仍从 checkpointer 读全量
+# 上下文(engines.py 自建 aget_state,不经过本函数)。
+
+
+def _display_limits() -> tuple[int, int]:
+    """(最多返回消息条数, 单条正文最多字符数);0/负数 = 不限制该项。"""
+
+    def _i(name: str, default: int) -> int:
+        try:
+            return int(os.environ.get(name, "") or default)
+        except ValueError:
+            return default
+
+    return (
+        _i("RUNTIME_STATE_MAX_MESSAGES", 400),
+        _i("RUNTIME_STATE_MAX_CONTENT_CHARS", 100_000),
+    )
+
+
+def _truncate_str(s: str, cap: int) -> str:
+    return s[:cap] + f"\n...(display truncated, original {len(s)} chars)"
+
+
+def _message_content(m: Any) -> Any:
+    return m.get("content") if isinstance(m, dict) else getattr(m, "content", None)
+
+
+def _message_with_content(m: Any, new_content: Any) -> Any:
+    if isinstance(m, dict):
+        return {**m, "content": new_content}
+    try:
+        return m.model_copy(update={"content": new_content})
+    except Exception:  # noqa: BLE001
+        return m
+
+
+def _bound_message_content(m: Any, cap: int) -> tuple[Any, bool]:
+    """单条消息正文超过 cap → 截断(str 或 str 块);返回 (消息, 是否改动)。"""
+    content = _message_content(m)
+    if isinstance(content, str) and len(content) > cap:
+        return _message_with_content(m, _truncate_str(content, cap)), True
+    if isinstance(content, list):
+        new_blocks: list[Any] = []
+        changed = False
+        for block in content:
+            if isinstance(block, str) and len(block) > cap:
+                new_blocks.append(_truncate_str(block, cap))
+                changed = True
+            else:
+                new_blocks.append(block)
+        if changed:
+            return _message_with_content(m, new_blocks), True
+    return m, False
+
+
+def _is_tool_message(m: Any) -> bool:
+    if isinstance(m, dict):
+        return m.get("type") == "tool" or m.get("tool_call_id") is not None
+    return getattr(m, "type", None) == "tool" or getattr(
+        m, "tool_call_id", None
+    ) is not None
+
+
+def _tool_call_id(m: Any) -> Any:
+    return m.get("tool_call_id") if isinstance(m, dict) else getattr(
+        m, "tool_call_id", None
+    )
+
+
+def _bound_values_for_display(
+    values: dict[str, Any], max_messages: int, max_chars: int
+) -> tuple[dict[str, Any], dict[str, int] | None]:
+    """对 ``values.messages`` 做尾部截断 + 正文限长。返回 (values, 统计|None)。"""
+    messages = values.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return values, None
+    total = len(messages)
+    kept: list[Any] = messages
+    if max_messages > 0 and total > max_messages:
+        kept = list(messages[-max_messages:])
+        # 截断边界对齐:去掉头部"父 tool_call 不在窗口内"的孤立 ToolMessage
+        ids: set[Any] = set()
+        for m in kept:
+            tcs = m.get("tool_calls") if isinstance(m, dict) else getattr(m, "tool_calls", None)
+            for tc in tcs or []:
+                tid = tc.get("id") if isinstance(tc, dict) else getattr(tc, "id", None)
+                if tid:
+                    ids.add(tid)
+        while kept and _is_tool_message(kept[0]) and _tool_call_id(kept[0]) not in ids:
+            kept.pop(0)
+    if max_chars > 0:
+        bounded: list[Any] = []
+        for m in kept:
+            bounded.append(_bound_message_content(m, max_chars)[0])
+        kept = bounded
+    dropped = total - len(kept)
+    if dropped <= 0:
+        return values, None
+    new_values = dict(values)
+    new_values["messages"] = kept
+    return new_values, {"messages_total": total, "messages_returned": len(kept)}
 
 
 def state_snapshot_to_thread_state(snapshot: Any) -> dict[str, Any]:

@@ -55,7 +55,7 @@ describe("StaleStreamRecovery", () => {
     })
 
     expect(mocks.getThread).toHaveBeenCalledWith("thread-1", { markViewed: false })
-    expect(mocks.controller.stop).toHaveBeenCalledTimes(1)
+    expect(mocks.controller.stop).toHaveBeenCalledTimes(2)
     expect(mocks.controller.stop).toHaveBeenCalledWith({ cancel: false })
     expect(mocks.controller.hydrate).toHaveBeenCalledTimes(1)
     expect(mocks.controller.hydrate).toHaveBeenCalledWith("thread-1")
@@ -75,7 +75,7 @@ describe("StaleStreamRecovery", () => {
       await vi.advanceTimersByTimeAsync(1000)
     })
 
-    expect(mocks.controller.stop).toHaveBeenCalledTimes(1)
+    expect(mocks.controller.stop).toHaveBeenCalledTimes(2)
     expect(mocks.controller.stop).toHaveBeenCalledWith({ cancel: false })
     expect(mocks.controller.hydrate).toHaveBeenCalledTimes(1)
     expect(mocks.controller.hydrate).toHaveBeenCalledWith("thread-1")
@@ -148,8 +148,32 @@ describe("StaleStreamRecovery", () => {
 
     expect(mocks.getThread).not.toHaveBeenCalled()
     expect(confirmRunning).toHaveBeenCalledTimes(1)
-    expect(mocks.controller.stop).toHaveBeenCalledTimes(1)
+    expect(mocks.controller.stop).toHaveBeenCalledTimes(2)
     expect(mocks.controller.hydrate).toHaveBeenCalledWith("thread-1")
+  })
+
+  it("settles after the re-sync so a checkpoint re-seed can't re-stick the flag", async () => {
+    // A run interrupted mid-call (e.g. a host restart) leaves the checkpoint
+    // with a pending `next` node, so `hydrate` re-seeds `isLoading` back to
+    // true. Without a settle *after* the re-sync, that re-seed re-perpetuates
+    // the stale state and the thread can never be stopped. Assert the exact
+    // order: settle → re-sync → settle (the final settle wins over the re-seed).
+    const order: Array<"stop" | "hydrate"> = []
+    mocks.controller.stop = vi.fn(async () => {
+      order.push("stop")
+    })
+    mocks.controller.hydrate = vi.fn(async () => {
+      order.push("hydrate")
+    })
+
+    render(<StaleStreamRecovery threadId="thread-1" serverRunning={false} />)
+
+    await act(async () => {
+      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+
+    expect(order).toEqual(["stop", "hydrate", "stop"])
   })
 
   it("stands down while confirmRunning reports the run is live", async () => {

@@ -27,7 +27,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from .state import _jsonable
+from .state import _bound_values_for_display, _display_limits, _jsonable
 
 
 def _now_ms() -> int:
@@ -207,6 +207,11 @@ class EventNormalizer:
             cleaned = data
             if isinstance(data, dict) and "__interrupt__" in data:
                 _, cleaned = _strip_interrupts(data)
+            # 展示侧截断:超长线程(如 11k+ 条 / 42MB)的 values 全量快照会让
+            # 浏览器在 run 进行中重放+逐帧解析时 OOM(整页被 SIGKILL)。与
+            # /state /history 读路径同一防线;run 的 in-process 上下文不受影响。
+            if isinstance(cleaned, dict):
+                cleaned = _bound_values_for_display(cleaned, *_display_limits())[0]
             out.append(self._mint("values", namespace, _jsonable(cleaned)))
             return out
 
