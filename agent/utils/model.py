@@ -124,18 +124,6 @@ async def make_model(
             api_key=os.environ.get("LOCAL_LLM_API_KEY", "sk-local"),
             **kwargs,
         )
-        # 本地端点是 OpenAI chat/completions 兼容:只收 text/image_url,
-        # 不收 file(PDF)/audio/video 块(400 "Unsupported chat content part
-        # type")。ChatOpenAI 默认无 profile,deepagents 的读文件防护(scrub)
-        # 对无 profile 的模型默认放行 → file 块原样发出,run 被 400 杀死。
-        # 在此声明能力,让 scrub 把不支持的块替换为文本占位。
-        model.profile = {
-            "name": name,
-            "pdf_inputs": False,
-            "pdf_tool_message": False,
-            "audio_inputs": False,
-            "video_inputs": False,
-        }
         # 显示/推送半:最终开关 On 且"仅显示"开关未关 → 打捕获标记
         stream_on = _resolve_reasoning_stream(reasoning_stream) and _stream_reasoning_enabled()
         setattr(model, _REASONING_MARK_ATTR, bool(stream_on))
