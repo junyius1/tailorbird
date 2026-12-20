@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from ..runtime.state import _bound_values_for_display, _display_limits
 from ..utils.repo import normalize_repo_meta, repo_meta_to_full_name
 from ..utils.timing import server_timing_header
 from .auth import require_session, require_same_origin_for_mutations
@@ -909,6 +910,12 @@ async def get_state(
     values = state.get("values")
     if values is None:
         state["values"] = {}
+    # 展示侧截断兜底:缓存命中/直读一律以有界形态返回并缓存。version 键
+    # (state_updated_at)不随服务端代码版本变化,部署前缓存的全量快照
+    # (48MB 级)会一直"命中"打到浏览器;这里保证任何缓存内容都有界。
+    state["values"] = _bound_values_for_display(
+        state.get("values") or {}, *_display_limits()
+    )[0]
     state.setdefault("next", [])
     if in_flight:
         # run 进行中:删掉 next,SDK useStream 认为活跃并开 live 订阅
