@@ -862,7 +862,8 @@ async def get_state(
     - 归一化:线程存在但从未 run → ``{"values": {}, "next": []}``(200 非 404);
     - run-in-flight → 失效缓存 + 直读 + 删结果 next(让 SDK 认为活跃);
     - idle → 先查 state_cache(命中不进运行时单循环);miss → 15s 预算直读;
-      超时 → 降级为线程记录上已有 denormalized values(而非 500)。
+      超时 → 503(与 history 代理同契约)。绝不伪造空快照:线程通常有
+      历史,假空 200 会让前端渲染"无消息",把真实故障伪装成空线程。
     """
     thread = await _get_thread_or_404(thread_id, user)
     client = _client_for(user)
@@ -886,17 +887,17 @@ async def get_state(
             client.threads.get_state(thread_id), timeout=_STATE_PROXY_TIMEOUT
         )
     except (TimeoutError, asyncio.TimeoutError):
-        # 超时降级:用线程记录上已有的 denormalized values
-        values = metadata.get("values")
-        if not isinstance(values, dict):
-            values = {}
-        return JSONResponse(
-            content={
-                "values": values,
-                "next": [],
-                "configurable": {"thread_id": thread_id},
-                "metadata": metadata,
-            }
+        # 超时 → 503:SDK hydrate 以失败告终,前端渲染"加载失败,请重试"。
+        # 不能返回伪造的空 values:metadata 上从未写过 values(无降级源),
+        # 而线程绝大多数有历史 —— 假空 200 会被前端当"无消息"渲染。
+        logger.warning(
+            "get_state 直读超时 thread=%s budget=%ss → 503",
+            thread_id,
+            _STATE_PROXY_TIMEOUT,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="thread state request timed out; retry",
         )
     except Exception as exc:  # noqa: BLE001
         if "404" in str(exc) or "not found" in str(exc).lower():
