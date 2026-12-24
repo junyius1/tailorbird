@@ -75,10 +75,26 @@ async def handle_run_completion(payload: dict[str, Any]) -> dict[str, str]:
 
     if status == "success":
         # 成功:同步展示态为 idle(best-effort);本变体无 Slack 成本刷新
+        # 若 metadata 残留更早 run 的 failure_text(且本次 run 不是先失败后
+        # 成功),一并清除——否则 UI 一直挂着历史失败文案,误导排查
+        update: dict[str, Any] = {"latest_run_status": "success", "status": "idle"}
         try:
-            await client.threads.update(
-                thread_id, metadata={"latest_run_status": "success", "status": "idle"}
+            thread = await client.threads.get(thread_id)
+            metadata = (thread or {}).get("metadata")
+            metadata = metadata if isinstance(metadata, dict) else {}
+            if (
+                isinstance(metadata.get("failure_text"), str)
+                and metadata["failure_text"]
+                and run_id not in _posted_failure_run_ids(metadata)
+            ):
+                update["failure_text"] = ""
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "run-complete: 读取 metadata 清失败标记失败 thread=%s",
+                thread_id, exc_info=True,
             )
+        try:
+            await client.threads.update(thread_id, metadata=update)
         except Exception:  # noqa: BLE001
             logger.warning("run-complete: 成功态同步失败 thread=%s", thread_id, exc_info=True)
         logger.info("run 完成 success thread=%s run=%s", thread_id, run_id)
