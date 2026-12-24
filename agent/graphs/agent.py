@@ -12,6 +12,7 @@
   → ModelCallTimeoutMiddleware(单模型调用 deadline)
   → ModelCallLimitMiddleware(每 run 模型调用次数上限)
   → StripThoughtsMiddleware(推理先写 llm_reasoning 专表,再剥离出 checkpoint)
+  → TruncationRecoveryMiddleware(截断空响应关思考/收缩上下文重试,防提前结束)
   → ToolErrorMiddleware(工具异常转 ToolMessage,防 run 崩溃)
   → QueueInjectorMiddleware(线程内 follow-up 消息注入)
   → PrepareRunMiddleware(系统提示渲染 + 发送者上下文 + metadata 同步);
@@ -42,6 +43,7 @@ from ..middleware.prepare_run import PrepareRunMiddleware
 from ..middleware.queue_injector import QueueInjectorMiddleware
 from ..middleware.strip_thoughts import StripThoughtsMiddleware
 from ..middleware.tool_error_handler import ToolErrorMiddleware
+from ..middleware.truncation_recovery import TruncationRecoveryMiddleware
 from ..prompt import construct_sender_context, construct_system_prompt
 from ..sandbox_state import ensure_sandbox_for_thread
 from ..utils.event_loop import pin_single_event_loop
@@ -181,6 +183,10 @@ async def _build_threaded_agent(config: RunnableConfig, sandbox: SandboxBackendP
     middlewares: list[AgentMiddleware] = [
         # 最外层:全进程 LLM gate(排队不计模型超时)
         LLMGateMiddleware(),
+        # 截断空响应防御:必须位于 gate 内层(重试复用同一槽位,不得二次 acquire);
+        # 检测到 finish_reason=length 的空响应时关思考(必要时收缩上下文)重试,
+        # 防止被工厂误判为"最终答案"导致 run 提前结束
+        TruncationRecoveryMiddleware(),
         # plan mode 工具门控(每次 model call 重算工具列表)
         PlanModeMiddleware(excluded=PLAN_MODE_EXCLUDED_TOOLS, initial=plan_mode),
         # 单模型调用 deadline
