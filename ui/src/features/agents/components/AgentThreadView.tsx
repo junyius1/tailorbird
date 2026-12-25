@@ -33,6 +33,7 @@ import {
   useAgentThreadPullRequestStatus,
 } from "@/features/agents/lib/queries"
 import { visibleQueuedMessages } from "@/features/agents/lib/queuedMessages"
+import { shouldShowHydrationFailure } from "@/features/agents/lib/hydrationFailure"
 import { rejectPlan } from "@/lib/plan"
 import { useSession } from "@/lib/session"
 import { useIsMobile } from "@/lib/useIsMobile"
@@ -218,6 +219,13 @@ export function AgentThreadView({
     }
   }, [stream.hydrationPromise])
   const hydrationFailed = !isHydrating && !hasMessages && hydrateRejected
+  const showHydrationFailure = shouldShowHydrationFailure({
+    hydrationFailed,
+    isHydrating,
+    hasMessages,
+    isStreaming,
+    lastUserMessage: thread.lastUserMessage,
+  })
 
   return (
     <div className="flex min-w-0 flex-1">
@@ -362,6 +370,16 @@ export function AgentThreadView({
                 <AlertDescription>
                   <span>
                     This thread&apos;s messages could not be loaded. Reload to
+                    try again.
+                  </span>
+                </AlertDescription>
+              </Alert>
+            ) : showHydrationFailure ? (
+              <Alert variant="error" className="max-w-3xl">
+                <CircleAlertIcon />
+                <AlertDescription>
+                  <span>
+                    This thread has messages but they did not load. Reload to
                     try again.
                   </span>
                 </AlertDescription>

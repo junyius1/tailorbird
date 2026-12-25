@@ -331,6 +331,9 @@ export interface AgentThread {
   automationActionPosted?: boolean
   status: AgentStatus
   failureText?: string | null
+  /** Last user message preview (from thread metadata) — proof the thread
+   *  has conversation history even when the transcript hydrate fails. */
+  lastUserMessage?: string | null
   viewed: boolean
   viewedAt?: number | null
   resolved?: boolean
